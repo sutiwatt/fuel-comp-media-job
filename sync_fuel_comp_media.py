@@ -45,7 +45,7 @@ def api_request(base_url: str, path: str, api_key: str, method: str = "GET", pay
 def main() -> int:
     load_env_file(Path(__file__).resolve().parent / "sync_fuel_comp_media.env")
 
-    base_url = os.environ.get("MONGODB_API_BASE_URL", "https://mongodbapi-548129382487.asia-southeast1.run.app").strip()
+    base_url = os.environ.get("MONGODB_API_BASE_URL").strip()
     api_key = os.environ.get("MONGODB_API_KEY", "").strip()
     max_age_days = int(os.environ.get("MAX_AGE_DAYS", "5"))
     batch_size = min(50, max(1, int(os.environ.get("BATCH_SIZE", "50"))))
@@ -62,15 +62,16 @@ def main() -> int:
     page = 1
     while True:
         qs = urllib.parse.urlencode({"date_from": date_from, "page": page, "limit": 100})
-        res = api_request(base_url, f"/api/fuel-compensation?{qs}", api_key)
+        res = api_request(base_url, f"/v1/fuel-compensations?{qs}", api_key)
         items = res.get("items") or []
         if not items:
             break
         for item in items:
             has_media = bool(item.get("image_message_ids") or item.get("video_message_ids") or item.get("attachments"))
             already_archived = bool(item.get("media_archived"))
-            if has_media and not already_archived and item.get("id"):
-                ids_to_backup.append(str(item["id"]))
+            doc_id = item.get("_id") or item.get("id")
+            if has_media and not already_archived and doc_id:
+                ids_to_backup.append(str(doc_id))
         if len(items) < 100:
             break
         page += 1
@@ -86,7 +87,7 @@ def main() -> int:
 
     for i in range(0, len(ids_to_backup), batch_size):
         batch = ids_to_backup[i : i + batch_size]
-        out = api_request(base_url, "/api/fuel-compensation/backup-media", api_key, method="POST", payload={"ids": batch})
+        out = api_request(base_url, "/v1/fuel-compensations/backup-media", api_key, method="POST", payload={"ids": batch})
         total_uploaded += int(out.get("uploaded_files") or 0)
         total_skipped += int(out.get("skipped_files") or 0)
         total_failed += int(out.get("failed_files") or 0)
