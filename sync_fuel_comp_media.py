@@ -58,7 +58,7 @@ def main() -> int:
     date_from = cutoff.strftime("%Y-%m-%d")
 
     # 1. Fetch recent fuel compensation requests via mongodbapi
-    ids_to_backup: list[str] = []
+    by_date: dict[str, list[dict]] = {}
     page = 1
     while True:
         qs = urllib.parse.urlencode({"date_from": date_from, "page": page, "limit": 100})
@@ -71,32 +71,50 @@ def main() -> int:
             already_archived = bool(item.get("media_archived"))
             doc_id = item.get("_id") or item.get("id")
             if has_media and not already_archived and doc_id:
-                ids_to_backup.append(str(doc_id))
+                sent_date = str(item.get("created_at") or item.get("request_date") or "unknown")[:10]
+                by_date.setdefault(sent_date, []).append({
+                    "id": str(doc_id),
+                    "images": len(item.get("image_message_ids") or []),
+                    "videos": len(item.get("video_message_ids") or []),
+                })
         if len(items) < 100:
             break
         page += 1
 
-    print(f"Found {len(ids_to_backup)} items needing S3 media backup (since {date_from})")
-    if not ids_to_backup:
+    total_items = sum(len(v) for v in by_date.values())
+    print(f"Found {total_items} items needing S3 media backup (since {date_from})", flush=True)
+    if not total_items:
         return 0
 
-    # 2. Trigger batch backup via mongodbapi -> presign-api -> S3
+    # 2. Trigger batch backup via mongodbapi -> presign-api -> S3 (grouped by sent date)
     total_uploaded = 0
     total_skipped = 0
     total_failed = 0
 
-    for i in range(0, len(ids_to_backup), batch_size):
-        batch = ids_to_backup[i : i + batch_size]
-        out = api_request(base_url, "/v1/fuel-compensations/backup-media", api_key, method="POST", payload={"ids": batch})
-        total_uploaded += int(out.get("uploaded_files") or 0)
-        total_skipped += int(out.get("skipped_files") or 0)
-        total_failed += int(out.get("failed_files") or 0)
+    for sent_date in sorted(by_date.keys()):
+        rows = by_date[sent_date]
+        img_cnt = sum(r["images"] for r in rows)
+        vid_cnt = sum(r["videos"] for r in rows)
+        ids = [r["id"] for r in rows]
+
+        d_up = d_skip = d_fail = 0
+        for i in range(0, len(ids), batch_size):
+            batch = ids[i : i + batch_size]
+            out = api_request(base_url, "/v1/fuel-compensations/backup-media", api_key, method="POST", payload={"ids": batch})
+            d_up += int(out.get("uploaded_files") or 0)
+            d_skip += int(out.get("skipped_files") or 0)
+            d_fail += int(out.get("failed_files") or 0)
+
+        total_uploaded += d_up
+        total_skipped += d_skip
+        total_failed += d_fail
         print(
-            f"Batch {i // batch_size + 1}: uploaded={out.get('uploaded_files', 0)}, "
-            f"skipped={out.get('skipped_files', 0)}, failed={out.get('failed_files', 0)}"
+            f"[{sent_date}] items={len(rows)}, images={img_cnt}, videos={vid_cnt} -> "
+            f"uploaded={d_up}, skipped={d_skip}, failed={d_fail}",
+            flush=True,
         )
 
-    print(f"Done: uploaded={total_uploaded}, skipped={total_skipped}, failed={total_failed}")
+    print(f"Done: uploaded={total_uploaded}, skipped={total_skipped}, failed={total_failed}", flush=True)
     return 0
 
 
